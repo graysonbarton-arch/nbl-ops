@@ -1488,22 +1488,14 @@
         });
         savePendingReviews(pending);
 
-        // POST to API for email reminders
-        if (submitterEmail) {
-          fetch('/api/submit-intake', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              submitterName, submitterEmail, submitterRole,
-              eventName, eventDate: eventDateRaw,
-              clientName, venueName, venueCity
-            })
-          }).catch(err => console.warn('API submit failed:', err));
-        }
+        // Linked budget project id, sent to the API so reminder emails can
+        // deep-link to this project's review and stop once it is submitted
+        let budgetProjectId = null;
 
         // ─── Auto-create budget project ─────────────────────────────────────
         try {
           const projectId = ProjectStore.create();
+          budgetProjectId = projectId;
 
           // Build dates string from load-in to load-out
           let datesStr = 'TBD';
@@ -1605,6 +1597,21 @@
           console.warn('Failed to create budget project:', err);
           document.getElementById('successMsg').innerHTML =
             `Project Intake submitted for review.<br><span style="font-size:11px; letter-spacing:0.1em; color:var(--dim);">Post-event review due ${formatDate(addDays(eventDateRaw, 7))}. A confirmation has been sent to your email.</span>`;
+        }
+
+        // POST to API for confirmation + reminder emails
+        if (submitterEmail) {
+          fetch('/api/intake', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              submitterName, submitterEmail, submitterRole,
+              eventName, eventDate: eventDateRaw,
+              clientName, venueName, venueCity,
+              budgetId: budgetProjectId
+            })
+          }).then(r => { if (!r.ok) console.warn('API submit failed: HTTP ' + r.status); })
+            .catch(err => console.warn('API submit failed:', err));
         }
       } else {
         document.getElementById('successMsg').innerHTML =
@@ -1714,6 +1721,19 @@
           'Post-Event Review submitted. Leadership will review shortly.';
       }
 
+      // Send the review to the server: it keeps the answers and stops the reminder emails
+      try {
+        const linkedId = window._reviewProjectId || window._reviewLinkId || '';
+        if (linkedId || reviewData.eventName) {
+          fetch('/api/intake?action=complete-review', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ projectId: linkedId, eventName: reviewData.eventName, review: reviewData })
+          }).then(r => { if (!r.ok) console.warn('Review completion sync failed: HTTP ' + r.status); })
+            .catch(err => console.warn('Review completion sync failed:', err));
+        }
+      } catch (e) {}
+
       // Also mark pending review as completed (legacy system)
       try {
         const pending = getPendingReviews();
@@ -1735,8 +1755,12 @@
   // ─── PREFILL FROM PROJECT (URL param ?review=PROJECT_ID) ────────────────
   window._reviewProjectId = null;
 
-  function prefillReviewFromProject(projectId) {
-    const data = ProjectStore.load(projectId);
+  async function prefillReviewFromProject(projectId) {
+    // Local copy first; on another device or browser, fetch it from the cloud
+    let data = ProjectStore.load(projectId);
+    if (!data) {
+      try { data = await ProjectStore.loadCloud(projectId); } catch (e) { data = null; }
+    }
     if (!data) return;
 
     window._reviewProjectId = projectId;
@@ -1974,6 +1998,9 @@
       if (reviewId === 'example') {
         prefillExampleReview();
       } else {
+        // Keep the id from the link even if this browser has no local copy
+        // of the project, so submitting still closes out the reminders
+        if (/^[a-zA-Z0-9_-]{1,100}$/.test(reviewId)) window._reviewLinkId = reviewId;
         // Pre-fill from project data
         prefillReviewFromProject(reviewId);
       }
@@ -1983,6 +2010,9 @@
         const tabs = document.querySelector('.form-tabs');
         if (tabs) window.scrollTo({ top: tabs.offsetTop - 20, behavior: 'auto' });
       }, 50);
+    } else if (params.get('tab') === 'postevent') {
+      // Generic link from reminder emails with no linked project
+      showForm('postevent');
     }
   })();
 </script>

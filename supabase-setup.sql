@@ -220,3 +220,58 @@ CREATE POLICY "Anyone can delete advances"
 -- ALTER PUBLICATION supabase_realtime ADD TABLE shared_roster;
 -- ALTER PUBLICATION supabase_realtime ADD TABLE shared_venues;
 -- ALTER PUBLICATION supabase_realtime ADD TABLE advances;
+
+-- ============================================================
+-- 5. INTAKE REVIEWS TABLE
+-- One row per submitted Project Intake. Drives the confirmation and
+-- post-event review reminder emails (api/intake, api/send-reminders).
+-- Replaces the old Vercel KV store.
+-- ============================================================
+CREATE TABLE IF NOT EXISTS intake_reviews (
+  id TEXT PRIMARY KEY,
+  budget_id TEXT,                         -- linked budget project (proj_...), if any
+  submitter_name TEXT DEFAULT '',
+  submitter_email TEXT NOT NULL,
+  submitter_role TEXT DEFAULT '',
+  event_name TEXT NOT NULL,
+  event_date TEXT NOT NULL,               -- YYYY-MM-DD
+  deadline TEXT NOT NULL,                 -- YYYY-MM-DD, event_date + 7 days
+  client_name TEXT DEFAULT '',
+  venue TEXT DEFAULT '',
+  review_complete BOOLEAN NOT NULL DEFAULT false,
+  review_completed_at TIMESTAMPTZ,
+  reminders JSONB NOT NULL DEFAULT '{}'::jsonb,  -- { day3, final, dueToday, overdue: ISO timestamp }
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS intake_reviews_pending_idx
+  ON intake_reviews (review_complete) WHERE review_complete = false;
+CREATE INDEX IF NOT EXISTS intake_reviews_budget_idx
+  ON intake_reviews (budget_id);
+
+-- RLS on with NO policies: this table holds submitter email addresses and is
+-- only ever touched by the API using the service role key (which bypasses
+-- RLS). The public anon key gets no access.
+ALTER TABLE intake_reviews ENABLE ROW LEVEL SECURITY;
+
+-- ============================================================
+-- 6. POST-EVENT REVIEWS TABLE
+-- The answers of every submitted post-event review (api/intake
+-- ?action=complete-review), so they are kept even when the browser that
+-- submitted them has no local copy of the project.
+-- ============================================================
+CREATE TABLE IF NOT EXISTS post_event_reviews (
+  id TEXT PRIMARY KEY,
+  budget_id TEXT,                         -- linked budget project (proj_...), if any
+  event_name TEXT DEFAULT '',
+  reviewer_name TEXT DEFAULT '',
+  data JSONB NOT NULL DEFAULT '{}'::jsonb, -- the full review form
+  submitted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS post_event_reviews_budget_idx
+  ON post_event_reviews (budget_id);
+
+-- RLS on with NO policies: reviews include crew and client notes, so only the
+-- API (service role key) can read or write them.
+ALTER TABLE post_event_reviews ENABLE ROW LEVEL SECURITY;
