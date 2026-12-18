@@ -1,5 +1,5 @@
 import { Resend } from 'resend';
-import { getAllProjects, markReminderSent } from '../lib/store.js';
+import { getPendingProjects, markReminderSent } from '../lib/store.js';
 import {
   reminder3Email,
   reminderFinalEmail,
@@ -21,24 +21,31 @@ function daysUntilDeadline(deadlineStr) {
 }
 
 export default async function handler(req, res) {
-  // Security: only allow Vercel cron or requests with the cron secret
-  const authHeader = req.headers.authorization;
-  if (
-    process.env.CRON_SECRET &&
-    authHeader !== `Bearer ${process.env.CRON_SECRET}`
-  ) {
+  // Security: only Vercel cron (or a caller holding the cron secret) may run this.
+  // Fails closed: with no CRON_SECRET configured the endpoint refuses to run,
+  // rather than letting anyone trigger reminder emails.
+  if (!process.env.CRON_SECRET) {
+    console.error('send-reminders: CRON_SECRET is not set; refusing to run');
+    return res.status(503).json({ error: 'CRON_SECRET is not configured' });
+  }
+  if (req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
 
-  const projects = await getAllProjects();
-  const pending = projects.filter(p => !p.reviewComplete);
+  let pending;
+  try {
+    pending = await getPendingProjects();
+  } catch (err) {
+    console.error('send-reminders: failed to load intake records:', err);
+    return res.status(500).json({ error: 'Failed to load intake records' });
+  }
   const results = [];
 
   for (const project of pending) {
     const daysLeft = daysUntilDeadline(project.deadline);
     const {
       id, submitterName, submitterEmail, eventName,
-      eventDate, deadline, venue, reminders = {}
+      eventDate, deadline, venue, budgetId, reminders = {}
     } = project;
 
     const emailVars = {
@@ -49,6 +56,7 @@ export default async function handler(req, res) {
       submitterName,
       submitterEmail,
       venue,
+      budgetId,
     };
 
     const FROM = `Nappy Boy Live <ops@${process.env.EMAIL_DOMAIN || 'nappyboylive.com'}>`;

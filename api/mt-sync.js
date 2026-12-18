@@ -117,12 +117,13 @@ function buildAlertEmail(newShows, changedShows) {
 }
 
 export default async function handler(req, res) {
-  // Security: only allow Vercel cron or requests with the cron secret
-  const authHeader = req.headers.authorization;
-  if (
-    process.env.CRON_SECRET &&
-    authHeader !== `Bearer ${process.env.CRON_SECRET}`
-  ) {
+  // Security: only Vercel cron (or a caller holding the cron secret) may run this.
+  // Fails closed: with no CRON_SECRET configured the endpoint refuses to run.
+  if (!process.env.CRON_SECRET) {
+    console.error('mt-sync: CRON_SECRET is not set; refusing to run');
+    return res.status(503).json({ error: 'CRON_SECRET is not configured' });
+  }
+  if (req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
 
